@@ -36,6 +36,7 @@ import { MODE_ROOM, deteksiMode, jalankanRoom, modeRoomTersimpan, urutkanNamaPes
 import { aturBawaan, aturRoom, bacaBot, botBawaan, botDiRoom, daftarBot, folderBot, hapusBot, konteksBot, namaSah, promptBot, promptKoordinatorTim, ringkasBot, simpanBot, urutkanMasuk } from './lib/bot.js';
 import { SUBAGEN, pilihSubagen, ringkasSubagen, workerSubagen } from './lib/subagen.js';
 import { workspace, modeLayar } from './lib/tui.js';
+import { sidik as sidikLib } from './lib/muat-ulang.js';
 import { TINGKAT_RUTE, tingkatSah, nilaiTingkat, formatRute, ruteAktif } from './lib/rute.js';
 import { serve } from './lib/serve.js';
 import { buatPengirim, serveKanal } from './lib/kanal.js';
@@ -63,8 +64,19 @@ if (Number(process.versions.node.split('.')[0]) >= 24
   process.exit(anak.status == null ? 1 : anak.status);
 }
 
-const VERSI = '3.36.0';
+const VERSI = '3.37.0';
 const TTY = Boolean(process.stdin.isTTY);
+// Sidik lib/ saat proses ini MULAI. Dipakai `sakti muat-ulang` untuk menjawab
+// "apakah kode berubah sejak saya jalankan?" tanpa menebak. Dihitung malas
+// (hanya saat subperintah itu dipakai) supaya start tetap ringan.
+let sidikAwalLib = null;
+function sidikAwal() {
+  if (!sidikAwalLib) {
+    try { sidikAwalLib = sidikLib(path.join(DIR, 'lib')); }
+    catch { sidikAwalLib = {}; }
+  }
+  return sidikAwalLib;
+}
 /** Bendera boolean yang boleh datang sebagai `--x` atau `--x=true`. */
 const benar = (nilai) => nilai === true || nilai === 'true';
 const ALIAS = { ls: 'daftar', cat: 'baca', sh: 'terminal', bash: 'terminal', test: 'uji', ingat: 'ingatan', mkdir: 'folder', mv: 'pindah', cp: 'salin', skrip: 'jalankan', patch: 'edit' };
@@ -182,6 +194,11 @@ function bantu() {
     '  sakti layanan aksi=start|stop|restart|cek|log nama=nginx mesin=systemd|pm2|docker   (stop/restart ditanya)',
     '  sakti paket aksi=audit|install|daftar mesin=npm|pip|apt   ·   sakti lint aksi=lint|format|typecheck perbaiki=true',
     '  sakti env kunci=TOKEN (rahasia diredaksi)   ·   sakti json/csv sumber=d.json|csv jalur=items filter="umur>20" urut=nama:desc',
+    '',
+    'Menemukan perintah & merawat diri:',
+    '  sakti daftar [kata] [--jenis=cli|tui|kustom|skill|alat]   katalog SEMUA perintah (cari bila ada kata)',
+    '  sakti introspeksi [--json]   periksa diri dari bukti nyata + usulan perbaikan (tidak mengubah apa pun)',
+    '  sakti muat-ulang [--paksa]   kode lib/ berubah sejak start? --paksa = muat ulang tanpa keluar',
     '',
     'Riwayat & keahlian:',
     '  sakti sesi                 daftar sesi',
@@ -2067,6 +2084,86 @@ const perintah = sisa[0] || (flag.help ? 'help' : 'chat');
       const { spawnSync } = await import('node:child_process');
       const hasil = spawnSync(process.execPath, [path.join(DIR, 'mcp.js')], { stdio: 'inherit', cwd: ctx.cwd });
       process.exitCode = hasil.status == null ? 0 : hasil.status;
+      return;
+    }
+    case 'daftar':
+    case 'katalog': {
+      // `sakti daftar`              -> semua perintah, dikelompokkan per jenis
+      // `sakti daftar <kata>`       -> cari di seluruh katalog
+      // `sakti daftar --jenis=cli`  -> saring satu jenis (cli|tui|kustom|skill|alat)
+      const { katalog, cariKatalog, teksKatalog, hitungPerJenis, JENIS } = await import('./lib/daftar.js');
+      const jenisFlag = typeof flag.jenis === 'string' ? flag.jenis : null;
+      if (jenisFlag && !JENIS.includes(jenisFlag)) {
+        console.error('jenis tidak dikenal: ' + jenisFlag + '\npilih: ' + JENIS.join(', '));
+        process.exitCode = 2;
+        return;
+      }
+      const kataCari = kata.filter((s) => !s.startsWith('--')).join(' ').trim();
+      const rows = kataCari
+        ? cariKatalog(kataCari, { cwd: ctx.cwd, jenis: jenisFlag || undefined, batas: Number(flag.batas) || 20 })
+        : katalog({ cwd: ctx.cwd, jenis: jenisFlag || undefined });
+      if (benar(flag.json)) {
+        console.log(JSON.stringify({ jumlah: rows.length, perJenis: hitungPerJenis(rows), perintah: rows }, null, 1));
+        return;
+      }
+      if (!rows.length) {
+        console.error('tidak ada perintah cocok dengan "' + kataCari + '"');
+        process.exitCode = 1;
+        return;
+      }
+      if (kataCari) {
+        const lebar = Math.min(24, Math.max(...rows.map((r) => r.nama.length)));
+        for (const r of rows) console.log('  ' + r.nama.padEnd(lebar) + '  ' + r.jenis.padEnd(6) + '  ' + r.ringkas);
+        console.log('\n' + rows.length + ' hasil · sakti daftar = semua · sakti daftar --jenis=cli|tui|kustom|skill|alat');
+        return;
+      }
+      console.log(teksKatalog(rows, { jenis: jenisFlag ? [jenisFlag] : undefined }));
+      const n = hitungPerJenis(rows);
+      console.log('\n' + rows.length + ' perintah: ' + JENIS.map((j) => j + ' ' + n[j]).join(' · '));
+      console.log('cari: sakti daftar <kata>  ·  satu jenis: sakti daftar --jenis=alat');
+      return;
+    }
+    case 'introspeksi':
+    case 'introspek': {
+      // `sakti introspeksi`        -> periksa diri dari bukti nyata + usulan
+      // `sakti introspeksi --json` -> keluaran mesin
+      // Tidak pernah mengubah apa pun: semua usulan berbentuk perintah.
+      const { periksaDiri, teksIntrospeksi } = await import('./lib/introspeksi.js');
+      const hasil = periksaDiri({});
+      if (benar(flag.json)) {
+        console.log(JSON.stringify(hasil, null, 1));
+        if (!hasil.ok) process.exitCode = 1;
+        return;
+      }
+      console.log(teksIntrospeksi(hasil));
+      if (!hasil.ok) process.exitCode = 1;
+      return;
+    }
+    case 'muat-ulang':
+    case 'reload': {
+      // `sakti muat-ulang`          -> periksa apakah kode berubah sejak start
+      // `sakti muat-ulang --paksa`  -> muat ulang semua modul lib/ sekarang
+      // Berguna saat mengembangkan sakti sendiri: tidak perlu keluar-masuk.
+      const { sidik, beda, ringkasBeda, muatUlangModul } = await import('./lib/muat-ulang.js');
+      const folderLib = path.join(DIR, 'lib');
+      const kini = sidik(folderLib);
+      const daftarModul = Object.keys(kini).filter((n) => n.endsWith('.js'));
+      if (benar(flag.paksa)) {
+        const hasil = await muatUlangModul(daftarModul, { folder: folderLib });
+        if (benar(flag.json)) { console.log(JSON.stringify(hasil, null, 1)); if (!hasil.ok) process.exitCode = 1; return; }
+        console.log('muat ulang: ' + hasil.berhasil.length + '/' + daftarModul.length + ' modul lib/ dimuat segar');
+        for (const g of hasil.gagal) console.error('  GAGAL ' + g.nama + ': ' + g.pesan);
+        if (!hasil.ok) process.exitCode = 1;
+        return;
+      }
+      // Tanpa --paksa: bandingkan dengan sidik saat proses ini mulai.
+      const awal = sidikAwal();
+      const d = beda(awal, kini);
+      if (benar(flag.json)) { console.log(JSON.stringify({ berubah: d, modul: daftarModul.length }, null, 1)); return; }
+      console.log('modul lib/: ' + daftarModul.length + ' berkas');
+      console.log(d.ada
+        ? 'berubah sejak start: ' + ringkasBeda(d) + '\nmuat ulang sekarang: sakti muat-ulang --paksa'
+        : 'tidak ada perubahan sejak start');
       return;
     }
     default:
