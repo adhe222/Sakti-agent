@@ -28,6 +28,7 @@ import { bacaSesi, cabangSesi, cariSesi, daftarSesi, eksporSesi, hapusSesi, idSe
 import { arsipkanSkill, bacaSkill, daftarSkill, folderSkill, pinSkill, skillCocok, statusSkill } from './lib/skill.js';
 import { cariWeb } from './lib/cariweb.js';
 import { buatPetunjuk } from './lib/petunjuk.js';
+import { applyPreset as pakaiPresetAbliterasi, content as isiAbliterasi, custom as suntinganAbliterasi, deletePreset as hapusPresetAbliterasi, enabled as abliterasiNyala, filePath as berkasAbliterasi, presets as daftarPresetAbliterasi, resetContent as resetAbliterasi, ringkas as ringkasAbliterasi, savePreset as simpanPresetAbliterasi, setContent as setelAbliterasi, setEnabled as setelAbliterasiNyala } from './lib/abliterasi.js';
 import { daftarPerintah as daftarPerintahKustom, folderPerintah, hapusPerintah, rangkaiPerintah, tulisPerintah } from './lib/perintah.js';
 import { bacaHook, berkasHook } from './lib/hook.js';
 import { mesinLuar } from './lib/gabung.js';
@@ -94,7 +95,9 @@ const BENDERA_UMUM = ['cwd', 'help', 'model', 'model-url', 'model-key', 'effort'
   // `sakti sesi bersih --lebih=<hari>`: retensi sesi lama.
   'lebih',
   // `sakti setup` non-interaktif: --url= --key= --model= --gateway=…
-  'url', 'key', 'gateway', 'gateway-token', 'gateway-port', 'gateway-host', 'tanpa-setup', 'tanpa-tanya'];
+  'url', 'key', 'gateway', 'gateway-token', 'gateway-port', 'gateway-host', 'tanpa-setup', 'tanpa-tanya',
+  // `sakti abliterasi set --berkas=<jalur>`: lembar diambil dari berkas.
+  'berkas'];
 
 // Bendera yang MEMANG tidak dipakai sendirian dan tidak perlu divonis salah.
 const BENDERA_BERSAMA = new Set(['lanjut', 'cetak', 'json', 'sanitasi', 'penuh', 'token', 'host', 'port', 'rute-tingkat', 'batas-riwayat', 'batas-token', 'maks-langkah', 'max-tokens', 'model-url', 'model-key']);
@@ -220,6 +223,7 @@ function bantu() {
     '  sakti web <url> [aksi=ekstrak|periksa]   baca halaman jadi teks, atau periksa status/tautan',
     '  sakti rencana aksi=lihat|tulis|gabung|hapus items=\'[{...}]\'   rencana kerja lintas giliran',
     '  sakti petunjuk aksi=lihat|tulis          AGENTS.md folder kerja (ikut otomatis ke prompt)',
+    '  sakti godmode [status|on|off|tampil|set|reset|preset ...]      arahan global pengganti AGENTS.md (alias: abliterasi)',
     '  sakti init [nama proyek]                buat kerangka AGENTS.md di folder kerja',
     '  sakti perintah [aksi]                   perintah kustom: daftar|lihat|tulis|hapus <nama> [isi] [--proyek]',
     '  Mode room: bawaan TIM (koordinator membagi tugas); "solo" = satu bot; "paralel" = semua paralel; "berurutan" = semua serial',
@@ -1837,6 +1841,76 @@ const perintah = sisa[0] || (flag.help ? 'help' : 'chat');
       console.log('lepas patok: sakti rute auto');
       return;
     }
+    case 'abliterasi':
+    case 'godmode': {
+      // Lembar arahan global: MENGGANTIKAN petunjuk proyek di prompt, tanpa
+      // menyentuh AGENTS.md milik repo. Lihat lib/abliterasi.js.
+      const sub = String(kata[0] || 'status').toLowerCase();
+      const sisa = kata.slice(1).join(' ');
+      if (['on', 'nyala', '1', 'ya'].includes(sub)) {
+        setelAbliterasiNyala(true);
+        console.log('godmode: menyala. AGENTS.md tidak lagi ikut ke prompt; lembar global yang dipakai.');
+        return;
+      }
+      if (['off', 'mati', '0', 'tidak'].includes(sub)) {
+        setelAbliterasiNyala(false);
+        console.log('godmode: mati. petunjuk proyek (AGENTS.md) kembali dipakai.');
+        return;
+      }
+      if (['tampil', 'lihat', 'show'].includes(sub)) {
+        const isi = isiAbliterasi();
+        console.log(isi || '(lembar kosong - tidak ada arahan yang dikirim)');
+        return;
+      }
+      if (['set', 'isi', 'tulis'].includes(sub)) {
+        // `sakti godmode set --berkas=lembar.md` atau teks langsung di argumen.
+        let teks = sisa;
+        if (flag.berkas) {
+          try { teks = fs.readFileSync(String(flag.berkas), 'utf8'); } catch (e) { console.error('gagal baca ' + flag.berkas + ': ' + e.message); process.exit(1); }
+        }
+        if (!teks) { console.error('pemakaian: sakti godmode set --berkas=<jalur> | sakti godmode set "<teks>"'); process.exit(2); }
+        const n = setelAbliterasi(teks);
+        setelAbliterasiNyala(true);
+        console.log('abliterasi: tersimpan ' + n + ' karakter, menyala.');
+        return;
+      }
+      if (['reset', 'bawaan'].includes(sub)) {
+        resetAbliterasi();
+        console.log('godmode: suntingan dibuang, lembar bawaan dipakai lagi (' + isiAbliterasi().length + ' karakter).');
+        return;
+      }
+      if (['preset'].includes(sub)) {
+        const aksi = String(kata[1] || 'daftar').toLowerCase();
+        if (aksi === 'simpan') {
+          console.log('preset disimpan: ' + simpanPresetAbliterasi(kata[2]));
+          return;
+        }
+        if (aksi === 'pakai') {
+          const nama = pakaiPresetAbliterasi(kata[2]);
+          if (!nama) { console.error('preset tidak ada: ' + (kata[2] || '')); process.exit(2); }
+          setelAbliterasiNyala(true);
+          console.log('preset dipasang: ' + nama + ' (menyala)');
+          return;
+        }
+        if (aksi === 'hapus') {
+          console.log(hapusPresetAbliterasi(kata[2]) ? 'preset dihapus: ' + kata[2] : 'preset tidak ada: ' + (kata[2] || ''));
+          return;
+        }
+        const rows = daftarPresetAbliterasi();
+        console.log(rows.length ? rows.map((r) => r.nama + '  ' + String(r.isi || '').length + ' karakter  ' + (r.dibuat || '')).join('\n') : '(belum ada preset)');
+        return;
+      }
+      const sunting = suntinganAbliterasi();
+      console.log([
+        'saklar  : ' + (abliterasiNyala() ? 'menyala' : 'mati'),
+        'sumber  : ' + (sunting == null ? 'lembar bawaan (lib/abliterasi-sheet.md)' : sunting === '' ? 'suntingan kosong (nol arahan)' : 'suntingan sendiri'),
+        'ukuran  : ' + isiAbliterasi().length + ' karakter',
+        'preset  : ' + daftarPresetAbliterasi().length,
+        'berkas  : ' + (fs.existsSync(berkasAbliterasi()) ? berkasAbliterasi() : berkasAbliterasi() + ' (belum dibuat)')
+      ].join('\n'));
+      console.log('perintah: sakti godmode on|off|tampil|set --berkas=<jalur>|reset|preset [simpan|pakai|hapus] <nama>');
+      return;
+    }
     case 'init': {
       // Kerangka AGENTS.md: titik masuk repo baru, sama seperti `opencode init`.
       const { jalur, dibuat } = buatPetunjuk(ctx.cwd, { proyek: kata.join(' ') });
@@ -1890,7 +1964,8 @@ const perintah = sisa[0] || (flag.help ? 'help' : 'chat');
         'folder skill  : ' + (folderSkill().join(', ') || 'tidak ada'),
         'folder spill  : ' + (process.env.SAKTI_CLI_SPILL || path.join(process.env.HOME || '/root', '.sakti-cli', 'spill')),
         'model         : ' + konfModel.model + ' @ ' + konfModel.baseUrl,
-        'mandiri       : tanpa biner pi/hermes - semua mesin di lib/'
+        'mandiri       : tanpa biner pi/hermes - semua mesin di lib/',
+        'abliterasi    : ' + ringkasAbliterasi()
       ].join('\n'));
       return;
     case 'alat':
